@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pendulum
 from airflow.providers.standard.operators.bash import BashOperator
@@ -33,6 +34,8 @@ def download_stock_data(symbol: str, run_date: str) -> None:
     import yfinance as yf
 
     start = date.fromisoformat(run_date)
+    if start > datetime.now(ZoneInfo("America/New_York")).date():
+        raise ValueError(f"run_date {run_date} is in the future (NY time); Yahoo has no data for it")
     df = yf.download(symbol, start=start, end=start + timedelta(days=1), interval="1m", auto_adjust=False)
     if df.empty:
         raise ValueError(f"No data returned for {symbol} on {run_date} (market closed, or Yahoo throttling?)")
@@ -77,8 +80,9 @@ with DAG(
     start_date=pendulum.datetime(2025, 1, 1, tz="America/New_York"),
     catchup=False,
 ) as dag:
-    # data_interval_end is the run time (6 PM on the trading day), so its date is "today".
-    run_date = "{{ data_interval_end | ds }}"
+    # data_interval_end is the run time (6 PM on the trading day). Airflow renders it in UTC, so
+    # convert to NY first: a manual run after 7 PM NY is already "tomorrow" in UTC (a future date).
+    run_date = "{{ data_interval_end.in_timezone('America/New_York') | ds }}"
 
     t0 = BashOperator(task_id="t0_make_dir", bash_command=f"mkdir -p {DATA_ROOT}/{run_date}")
 
